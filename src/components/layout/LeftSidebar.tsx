@@ -73,6 +73,7 @@ interface LeftSidebarProps {
   onMerge: (name: string) => void
   onRebase: (name: string) => void
   onDelete: (name: string) => void
+  onRename: (oldName: string, newName: string) => Promise<void>
   onPull: (branch: string, rebase: boolean) => Promise<void>
   onPush: (branch: string, force: boolean) => Promise<void>
   onRemoveTag: (name: string, push: boolean) => Promise<void>
@@ -87,6 +88,23 @@ interface LeftSidebarProps {
 
 // ── Branch tree item ───────────────────────────────────────────
 
+function validateBranchName(name: string) {
+  if (!name) return null
+  if (/\s/.test(name)) return 'Branch name cannot contain spaces'
+  if (/[~^:?*[\\]]/.test(name)) return 'Branch name contains invalid characters (~^:?*[\\])'
+  if (name.includes('..')) return 'Branch name cannot contain ".."'
+  if (name.includes('@{')) return 'Branch name cannot contain "@{"'
+  if (name.startsWith('.') || name.endsWith('.')) return 'Branch name cannot start or end with a dot'
+  if (name.startsWith('/') || name.endsWith('/')) return 'Branch name cannot start or end with a slash'
+  if (name.includes('//')) return 'Branch name cannot contain consecutive slashes'
+  if (name.endsWith('.lock')) return 'Branch name cannot end with ".lock"'
+  return null
+}
+
+function getErrorMessage(err: unknown, fallback: string) {
+  return err instanceof Error ? err.message : fallback
+}
+
 function BranchItem({
   branch,
   depth = 0,
@@ -97,6 +115,7 @@ function BranchItem({
   onMerge,
   onRebase,
   onDelete,
+  onRename,
   onPull,
   onPush,
   remotes,
@@ -114,6 +133,7 @@ function BranchItem({
   onMerge: (name: string) => void
   onRebase: (name: string) => void
   onDelete: (name: string) => void
+  onRename: (oldName: string, newName: string) => Promise<void>
   onPull: (branch: string, rebase: boolean) => Promise<void>
   onPush: (branch: string, force: boolean) => Promise<void>
   onTrackingSet: (branch: string, upstream: string) => Promise<void>
@@ -125,14 +145,20 @@ function BranchItem({
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [showRenameForm, setShowRenameForm] = useState(false)
+  const [renameValue, setRenameValue] = useState(fullName)
+  const [renameError, setRenameError] = useState<string | null>(null)
+  const [isRenaming, setIsRenaming] = useState(false)
   const [showTrackingSubmenu, setShowTrackingSubmenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
         setContextMenu(null)
         setShowDeleteConfirm(false)
+        setShowRenameForm(false)
         setShowTrackingSubmenu(false)
       }
     }
@@ -164,6 +190,9 @@ function BranchItem({
     e.stopPropagation()
     setContextMenu({ x: e.clientX, y: e.clientY })
     setShowDeleteConfirm(false)
+    setShowRenameForm(false)
+    setRenameValue(fullName)
+    setRenameError(null)
     setShowTrackingSubmenu(false)
   }
 
@@ -194,6 +223,42 @@ function BranchItem({
 
   function handleDelete() {
     setShowDeleteConfirm(true)
+  }
+
+  function handleRename() {
+    setShowRenameForm(true)
+    setShowDeleteConfirm(false)
+    setShowTrackingSubmenu(false)
+    setRenameValue(fullName)
+    setRenameError(null)
+    setTimeout(() => renameInputRef.current?.focus(), 50)
+  }
+
+  async function handleConfirmRename() {
+    const nextName = renameValue.trim()
+    const validationError = validateBranchName(nextName)
+    if (validationError) {
+      setRenameError(validationError)
+      return
+    }
+    if (nextName === fullName) {
+      setContextMenu(null)
+      setShowRenameForm(false)
+      return
+    }
+    if (isRenaming) return
+
+    setIsRenaming(true)
+    setRenameError(null)
+    try {
+      await onRename(fullName, nextName)
+      setContextMenu(null)
+      setShowRenameForm(false)
+    } catch (err) {
+      setRenameError(getErrorMessage(err, 'Failed to rename branch'))
+    } finally {
+      setIsRenaming(false)
+    }
   }
 
   function handleConfirmDelete() {
@@ -265,6 +330,7 @@ function BranchItem({
             onMerge={onMerge}
             onRebase={onRebase}
             onDelete={onDelete}
+            onRename={onRename}
             onPull={onPull}
             onPush={onPush}
             onTrackingSet={onTrackingSet}
@@ -277,14 +343,68 @@ function BranchItem({
         <div
           ref={menuRef}
           className={`fixed z-50 cursor-default rounded-md border border-neutral-200 bg-neutral-0 shadow-lg dark:border-neutral-700 dark:bg-neutral-800 ${
-            showDeleteConfirm ? 'w-64 p-3' : 'min-w-[160px] py-1 shadow-md'
+            showDeleteConfirm || showRenameForm ? 'w-64 p-3' : 'min-w-[160px] py-1 shadow-md'
           }`}
           style={{
             top: contextMenu.y,
             left: contextMenu.x,
           }}
         >
-          {showDeleteConfirm ? (
+          {showRenameForm ? (
+            <div className="flex flex-col gap-3">
+              <h3 className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Rename Local Branch</h3>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">New name</label>
+                <input
+                  ref={renameInputRef}
+                  value={renameValue}
+                  onChange={(e) => {
+                    setRenameValue(e.target.value)
+                    setRenameError(null)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleConfirmRename()
+                    if (e.key === 'Escape') {
+                      setContextMenu(null)
+                      setShowRenameForm(false)
+                    }
+                  }}
+                  className="w-full rounded border border-neutral-200 bg-neutral-50 px-2 py-1.5 text-xs text-neutral-900 focus:border-violet-500 focus:outline-none dark:border-neutral-600 dark:bg-neutral-900 dark:text-neutral-50"
+                />
+              </div>
+              {renameError && (
+                <div className="rounded border border-red-200 bg-red-50 p-2 dark:border-red-900/50 dark:bg-red-900/20">
+                  <p className="text-[10px] leading-tight text-red-600 dark:text-red-400">
+                    {renameError}
+                  </p>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 mt-1">
+                <button
+                  disabled={isRenaming}
+                  onClick={() => {
+                    setContextMenu(null)
+                    setShowRenameForm(false)
+                  }}
+                  className="rounded px-2.5 py-1 text-[11px] font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-50 dark:text-neutral-400 dark:hover:bg-neutral-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  disabled={isRenaming || !renameValue.trim()}
+                  onClick={handleConfirmRename}
+                  className="flex items-center justify-center gap-1.5 rounded bg-primary-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-primary-700 disabled:opacity-50"
+                >
+                  {isRenaming && (
+                    <svg className="git-spinner h-2.5 w-2.5 text-white/90" viewBox="0 0 16 16" fill="none">
+                      <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="32" strokeDashoffset="10" />
+                    </svg>
+                  )}
+                  Rename
+                </button>
+              </div>
+            </div>
+          ) : showDeleteConfirm ? (
             <div className="flex flex-col gap-3">
               <h3 className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500">Delete Local Branch</h3>
               <p className="text-xs text-neutral-700 dark:text-neutral-300">
@@ -341,6 +461,13 @@ function BranchItem({
                 className="flex w-full items-center px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700 dark:hover:text-neutral-50"
               >
                 Rebase '{activeBranch}' on '{branch.name}'
+              </button>
+              <div className="my-1 h-px bg-neutral-200 dark:bg-neutral-600" />
+              <button
+                onClick={handleRename}
+                className="flex w-full items-center px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-700 dark:hover:text-neutral-50"
+              >
+                Rename '{branch.name}'
               </button>
               <div className="my-1 h-px bg-neutral-200 dark:bg-neutral-600" />
               <div
@@ -455,8 +582,8 @@ function TagItem({
       await onRemoveTag(tag.name, push)
       setContextMenu(null)
       setShowDeleteConfirm(false)
-    } catch (err: any) {
-      setError(err.message || 'Failed to remove tag')
+    } catch (err) {
+      setError(getErrorMessage(err, 'Failed to remove tag'))
     } finally {
       setIsDeleting(false)
     }
@@ -601,8 +728,8 @@ function RemoteBranchItem({
       await onDeleteRemoteBranch(remoteName, branchName)
       setContextMenu(null)
       setShowDeleteConfirm(false)
-    } catch (err: any) {
-      setError(err.message || 'Failed to delete remote branch')
+    } catch (err) {
+      setError(getErrorMessage(err, 'Failed to delete remote branch'))
     } finally {
       setIsDeleting(false)
     }
@@ -613,8 +740,8 @@ function RemoteBranchItem({
     try {
       await onCheckoutRemoteBranch(remoteName, branchName)
       setContextMenu(null)
-    } catch (err: any) {
-      setError(err.message || 'Failed to checkout branch')
+    } catch (err) {
+      setError(getErrorMessage(err, 'Failed to checkout branch'))
     }
   }
 
@@ -810,6 +937,7 @@ export function LeftSidebar({
   onMerge,
   onRebase,
   onDelete,
+  onRename,
   onPull,
   onPush,
   onRemoveTag,
@@ -874,6 +1002,7 @@ export function LeftSidebar({
                 onMerge={onMerge}
                 onRebase={onRebase}
                 onDelete={onDelete}
+                onRename={onRename}
                 onPull={onPull}
                 onPush={onPush}
                 onTrackingSet={onTrackingSet}

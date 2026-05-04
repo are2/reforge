@@ -21,6 +21,19 @@ export async function deleteBranch(
 ): Promise<void> {
   await runGitOrThrow(repoPath, ['branch', '-d', branch])
 }
+
+/**
+ * Rename a local branch.
+ * Preserves Git's branch config, including upstream tracking.
+ */
+export async function renameBranch(
+  repoPath: string,
+  oldName: string,
+  newName: string,
+): Promise<void> {
+  await runGitOrThrow(repoPath, ['branch', '-m', oldName, newName])
+}
+
 /**
  * Delete a remote branch.
  * Uses git push <remote> --delete <branch>.

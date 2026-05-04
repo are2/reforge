@@ -13,7 +13,7 @@ import { getFileDiff } from './services/git/gitDiff'
 import { discardFile, stageFile, unstageFile } from './services/git/gitStage'
 import { commit } from './services/git/gitCommit'
 import { cherryPick, abortCherryPick, continueCherryPick } from './services/git/gitCherryPick'
-import { createBranch, deleteBranch, deleteRemoteBranch, setBranchUpstream, unsetBranchUpstream } from './services/git/gitBranch'
+import { createBranch, deleteBranch, deleteRemoteBranch, renameBranch, setBranchUpstream, unsetBranchUpstream } from './services/git/gitBranch'
 import { gitPush } from './services/git/gitPush'
 import { gitPull } from './services/git/gitPull'
 import { mergeBranch, abortMerge, continueMerge } from './services/git/gitMerge'
@@ -783,6 +783,18 @@ app.whenReady().then(() => {
       throw new Error('Invalid branch name')
     }
     await deleteBranch(repoPath, branch)
+  })
+
+  // ── Git: rename branch ──────────────────────────────────────
+  ipcMain.handle('git:renameBranch', async (_event, repoPath: unknown, oldName: unknown, newName: unknown) => {
+    validatePath(repoPath)
+    if (!oldName || typeof oldName !== 'string') {
+      throw new Error('Invalid branch name')
+    }
+    if (!newName || typeof newName !== 'string') {
+      throw new Error('Invalid branch name')
+    }
+    await renameBranch(repoPath, oldName, newName)
   })
   
   ipcMain.handle('git:deleteRemoteBranch', async (_event, repoPath: unknown, remote: unknown, branch: unknown) => {

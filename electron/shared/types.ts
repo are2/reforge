@@ -214,6 +214,7 @@ export interface GitAPI {
   abortRebase(repoPath: string): Promise<void>
   continueRebase(repoPath: string): Promise<void>
   deleteBranch(repoPath: string, branch: string): Promise<void>
+  renameBranch(repoPath: string, oldName: string, newName: string): Promise<void>
   clone(url: string, parentPath: string, name: string): Promise<void>
   openPullRequest(repoPath: string, branch: string): Promise<void>
   getConflicts(repoPath: string): Promise<StatusEntry[]>

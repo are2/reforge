@@ -70,6 +70,9 @@ const gitApi: GitAPI = {
   deleteBranch: (repoPath: string, branch: string) =>
     ipcRenderer.invoke('git:deleteBranch', repoPath, branch),
 
+  renameBranch: (repoPath: string, oldName: string, newName: string) =>
+    ipcRenderer.invoke('git:renameBranch', repoPath, oldName, newName),
+
   clone: (url: string, parentPath: string, name: string) =>
     ipcRenderer.invoke('git:clone', url, parentPath, name),
 

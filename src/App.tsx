@@ -271,6 +271,7 @@ function AppLayout() {
             onMerge={handleMerge}
             onRebase={handleRebase}
             onDelete={gitData.deleteBranch}
+            onRename={gitData.renameBranch}
             onPull={handlePull}
             onPush={gitData.push}
             onRemoveTag={gitData.deleteTag}

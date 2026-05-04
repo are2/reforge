@@ -436,6 +436,25 @@ export function useGitData(repoPath: string | null) {
   }, [loadRepo, handleError])
 
   /**
+   * Rename a local branch.
+   */
+  const renameBranch = useCallback(async (oldName: string, newName: string) => {
+    const currentPath = repoPathRef.current
+    if (!currentPath) return
+
+    setState((prev) => ({ ...prev, loading: true }))
+    try {
+      await window.git.renameBranch(currentPath, oldName, newName)
+      await loadRepo(currentPath)
+    } catch (err) {
+      handleError(err, 'Failed to rename branch', 'renameBranch')
+      throw err
+    } finally {
+      setState((prev) => ({ ...prev, loading: false }))
+    }
+  }, [loadRepo, handleError])
+
+  /**
    * Pull changes from origin for the specified branch.
    */
   const pull = useCallback(async (branch: string, rebase: boolean) => {
@@ -797,6 +816,7 @@ export function useGitData(repoPath: string | null) {
     continueMerge,
     rebase,
     deleteBranch,
+    renameBranch,
     openPullRequest,
     getConflicts,
     getConflictDetails,
