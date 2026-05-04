@@ -10,6 +10,19 @@ export async function checkoutBranch(
 ): Promise<void> {
   await runGitOrThrow(repoPath, ['checkout', branch])
 }
+
+/**
+ * Create and checkout a new branch at a specific commit.
+ * Throws if the branch exists or the checkout cannot update the working tree.
+ */
+export async function checkoutBranchAtCommit(
+  repoPath: string,
+  branch: string,
+  hash: string,
+): Promise<void> {
+  await runGitOrThrow(repoPath, ['checkout', '-b', branch, hash])
+}
+
 /**
  * Checkout a remote branch as a local tracking branch.
  */

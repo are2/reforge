@@ -28,6 +28,7 @@ function AppLayout() {
     setSidebarWidth
   } = useWorkspaceTabs()
   const gitData = useGitData(activeTab?.repoPath ?? null)
+  const { checkoutBranchAtCommit, loadCommitDetail } = gitData
 
   const [selectedHash, setSelectedHash] = useState<string | null>(null)
   const [activeView, setActiveView] = useState<ActiveView>('history')
@@ -64,6 +65,12 @@ function AppLayout() {
   const handleCheckoutRemoteBranch = useCallback(async (remote: string, branch: string) => {
     await gitData.checkoutRemoteBranch(remote, branch)
   }, [gitData.checkoutRemoteBranch])
+
+  const handleCheckoutBranchAtCommit = useCallback(async (branch: string, hash: string) => {
+    await checkoutBranchAtCommit(branch, hash)
+    setSelectedHash(hash)
+    await loadCommitDetail(hash)
+  }, [checkoutBranchAtCommit, loadCommitDetail])
 
   /** Wrap commit to switch view back to history on success. */
   const handleCommit = useCallback(async (message: string, amend?: boolean) => {
@@ -312,6 +319,7 @@ function AppLayout() {
             selectedHash={selectedHash}
             onSelect={handleSelect}
             loading={gitData.loading}
+            activeBranch={gitData.currentBranch}
             isMerging={!!gitData.isMerging}
             isRebasing={!!gitData.isRebasing}
             isCherryPicking={!!gitData.isCherryPicking}
@@ -323,6 +331,7 @@ function AppLayout() {
             onAbortMerge={gitData.abortMerge}
             onContinueMerge={gitData.continueMerge}
             onCherryPick={handleCherryPick}
+            onCheckoutBranchAtCommit={handleCheckoutBranchAtCommit}
             onCreateTag={gitData.createTag}
             onRemoveTag={gitData.deleteTag}
           />

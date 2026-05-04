@@ -193,6 +193,7 @@ export interface GitAPI {
   getCommitDetail(repoPath: string, hash: string): Promise<GitCommit>
   getLog(repoPath: string, limit?: number): Promise<GitCommit[]>
   checkoutBranch(repoPath: string, branch: string): Promise<void>
+  checkoutBranchAtCommit(repoPath: string, branch: string, hash: string): Promise<void>
   checkoutRemoteBranch(repoPath: string, remote: string, branch: string): Promise<void>
   fetch(repoPath: string): Promise<void>
   getLocalChanges(repoPath: string): Promise<LocalChangesData>

@@ -17,6 +17,9 @@ const gitApi: GitAPI = {
   checkoutBranch: (repoPath: string, branch: string) =>
     ipcRenderer.invoke('git:checkoutBranch', repoPath, branch),
 
+  checkoutBranchAtCommit: (repoPath: string, branch: string, hash: string) =>
+    ipcRenderer.invoke('git:checkoutBranchAtCommit', repoPath, branch, hash),
+
   checkoutRemoteBranch: (repoPath: string, remote: string, branch: string) =>
     ipcRenderer.invoke('git:checkoutRemoteBranch', repoPath, remote, branch),
 

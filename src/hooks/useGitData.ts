@@ -265,6 +265,26 @@ export function useGitData(repoPath: string | null) {
   }, [handleError])
 
   /**
+   * Create and checkout a new branch at a specific commit, then refresh all data.
+   */
+  const checkoutBranchAtCommit = useCallback(async (branch: string, hash: string) => {
+    const currentPath = repoPathRef.current
+    if (!currentPath) return
+
+    setState((prev) => ({ ...prev, loading: true }))
+    try {
+      await window.git.checkoutBranchAtCommit(currentPath, branch, hash)
+      await loadRepo(currentPath)
+      await loadLocalChanges()
+    } catch (err) {
+      handleError(err, 'Checkout failed', 'checkoutBranchAtCommit')
+      throw err
+    } finally {
+      setState((prev) => ({ ...prev, loading: false }))
+    }
+  }, [loadRepo, loadLocalChanges, handleError])
+
+  /**
    * Load the diff for a single file.
    */
   const loadFileDiff = useCallback(async (filePath: string, staged: boolean, amend?: boolean, revision?: string) => {
@@ -759,6 +779,7 @@ export function useGitData(repoPath: string | null) {
     loadCommitDetail,
     refresh,
     checkoutBranch,
+    checkoutBranchAtCommit,
     checkoutRemoteBranch,
     createBranch,
     fetch,
