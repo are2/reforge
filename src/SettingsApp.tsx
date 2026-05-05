@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useTheme, ThemeProvider } from './hooks/useTheme'
 import { Icon } from './components/ui/Icon'
 import { WindowFrame } from './components/ui/WindowFrame'
+import type { AiProvider } from '../electron/shared/types'
 
 function SettingsLayout() {
   const { theme } = useTheme()
@@ -16,6 +17,8 @@ function SettingsLayout() {
   const [showStashes, setShowStashes] = useState(false)
   const [mergeConflictHighlighting, setMergeConflictHighlighting] = useState(false)
   const [diffHighlighting, setDiffHighlighting] = useState(false)
+  const [aiProvider, setAiProvider] = useState<AiProvider>('disabled')
+  const [openAiApiKey, setOpenAiApiKey] = useState('')
 
   useEffect(() => {
     window.system.getGitPath().then(setSelectedGitPath)
@@ -24,6 +27,10 @@ function SettingsLayout() {
     window.system.getShowStashes().then(setShowStashes)
     window.system.getMergeConflictSyntaxHighlighting().then(setMergeConflictHighlighting)
     window.system.getDiffSyntaxHighlighting().then(setDiffHighlighting)
+    window.system.getAiSettings().then(settings => {
+      setAiProvider(settings.provider)
+      setOpenAiApiKey(settings.openAiApiKey)
+    })
     window.git.getDetectedGitVersions().then(setGitVersions)
     window.git.getGlobalConfig().then(config => {
       setGitName(config.name || '')
@@ -42,6 +49,16 @@ function SettingsLayout() {
 
   const handleThemeChange = (newTheme: 'light' | 'dark') => {
     window.system.setTheme(newTheme)
+  }
+
+  const handleAiProviderChange = (provider: AiProvider) => {
+    setAiProvider(provider)
+    window.system.setAiSettings({ provider, openAiApiKey })
+  }
+
+  const handleOpenAiApiKeyChange = (apiKey: string) => {
+    setOpenAiApiKey(apiKey)
+    window.system.setAiSettings({ provider: aiProvider, openAiApiKey: apiKey })
   }
 
   const footer = (
@@ -191,6 +208,39 @@ function SettingsLayout() {
                 Enable syntax highlighting in Local changes and Changes view diffs.
               </p>
             </div>
+          </div>
+        </section>
+
+        <hr className="my-8 border-neutral-200 dark:border-neutral-800" />
+
+        <section className="space-y-4">
+          <h2 className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 dark:text-neutral-500">AI Tools</h2>
+
+          <div className="space-y-3">
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[10px] uppercase font-semibold text-neutral-500 tracking-wider">AI Connection</label>
+              <select
+                value={aiProvider}
+                onChange={(e) => handleAiProviderChange(e.target.value as AiProvider)}
+                className="w-full text-sm bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md px-3 py-2 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:border-accent-violet focus:ring-1 focus:ring-accent-violet"
+              >
+                <option value="disabled">Disabled</option>
+                <option value="openai">OpenAI API</option>
+              </select>
+            </div>
+
+            {aiProvider === 'openai' && (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[10px] uppercase font-semibold text-neutral-500 tracking-wider">OpenAI API Key</label>
+                <input
+                  type="password"
+                  value={openAiApiKey}
+                  onChange={(e) => handleOpenAiApiKeyChange(e.target.value)}
+                  placeholder="sk-..."
+                  className="w-full text-sm bg-neutral-50 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-800 rounded-md px-3 py-2 text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 focus:outline-none focus:border-accent-violet focus:ring-1 focus:ring-accent-violet"
+                />
+              </div>
+            )}
           </div>
         </section>
 

@@ -385,6 +385,21 @@ export function useGitData(repoPath: string | null) {
     }
   }, [loadRepo, loadLocalChanges, handleError])
 
+  /**
+   * Generate a commit message from the currently staged diff.
+   */
+  const generateCommitMessage = useCallback(async () => {
+    const currentPath = repoPathRef.current
+    if (!currentPath) return ''
+
+    try {
+      return await window.git.generateCommitMessage(currentPath)
+    } catch (err) {
+      handleError(err, 'Failed to generate commit message', 'generateCommitMessage')
+      throw err
+    }
+  }, [handleError])
+
   const clearErrors = useCallback(() => {
     setState((prev) => ({ ...prev, errors: [] }))
   }, [])
@@ -808,6 +823,7 @@ export function useGitData(repoPath: string | null) {
     unstageFile,
     discardFile,
     commit,
+    generateCommitMessage,
     clearErrors,
     push,
     pull,

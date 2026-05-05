@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { FileStatusBadge } from '../ui/FileStatusBadge'
 import { Skeleton } from '../ui/Skeleton'
 import { DiffViewer } from '../ui/DiffViewer'
+import { Icon } from '../ui/Icon'
 import type { StatusEntry, FileDiff, GitCommit } from '../../../electron/shared/types'
 
 const DIVIDER_STORAGE_KEY = 'localChanges.dividerWidth'
@@ -192,18 +193,24 @@ function CommitBar({
   message,
   setMessage,
   canCommit,
+  canGenerateCommitMessage,
   isAmending,
   onToggleAmend,
   onCommit,
+  onGenerateCommitMessage,
 }: {
   message: string
   setMessage: (m: string) => void
   canCommit: boolean
+  canGenerateCommitMessage: boolean
   isAmending: boolean
   onToggleAmend: (v: boolean) => void
   onCommit: (message: string) => Promise<void>
+  onGenerateCommitMessage: (() => Promise<string>) | null
 }) {
   const [isCommitting, setIsCommitting] = useState(false)
+  const [isGenerating, setIsGenerating] = useState(false)
+  const [generationError, setGenerationError] = useState<string | null>(null)
 
   const handleCommit = async () => {
     if (!canCommit || !message.trim() || isCommitting) return
@@ -213,6 +220,22 @@ function CommitBar({
       setMessage('')
     } finally {
       setIsCommitting(false)
+    }
+  }
+
+  const handleGenerateCommitMessage = async () => {
+    if (!onGenerateCommitMessage || !canGenerateCommitMessage || isGenerating) return
+    setGenerationError(null)
+    setIsGenerating(true)
+    try {
+      const generated = await onGenerateCommitMessage()
+      if (generated.trim()) {
+        setMessage(generated)
+      }
+    } catch (err) {
+      setGenerationError(err instanceof Error ? err.message : 'Failed to generate commit message')
+    } finally {
+      setIsGenerating(false)
     }
   }
 
@@ -246,6 +269,23 @@ function CommitBar({
           placeholder="Commit message (Ctrl+Enter to commit)"
           className="min-w-0 flex-1 rounded border border-neutral-200 bg-neutral-0 px-2 py-1 text-xs text-neutral-900 placeholder-neutral-400 outline-none focus:border-primary-400 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-50 dark:placeholder-neutral-500 dark:focus:border-primary-500 disabled:opacity-50"
         />
+        {onGenerateCommitMessage && (
+          <button
+            type="button"
+            onClick={handleGenerateCommitMessage}
+            disabled={!canGenerateCommitMessage || isGenerating || isCommitting}
+            title={canGenerateCommitMessage ? 'Generate commit message' : 'Stage files to generate a commit message'}
+            className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded border border-neutral-200 bg-neutral-0 text-primary-600 hover:border-primary-400 hover:text-primary-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-neutral-600 dark:bg-neutral-800 dark:text-primary-300 dark:hover:border-primary-500"
+          >
+            {isGenerating ? (
+              <svg className="git-spinner h-3 w-3" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="6.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="32" strokeDashoffset="10" />
+              </svg>
+            ) : (
+              <Icon name="sparkles" size={13} />
+            )}
+          </button>
+        )}
         <button
           onClick={handleCommit}
           disabled={!canCommit || !message.trim() || isCommitting}
@@ -259,6 +299,11 @@ function CommitBar({
           <span>Commit</span>
         </button>
       </div>
+      {generationError && (
+        <p className="text-[10px] text-red-500 dark:text-red-400">
+          {generationError}
+        </p>
+      )}
     </div>
   )
 }
@@ -335,6 +380,7 @@ interface LocalChangesPaneProps {
   onUnstageFile: (filePath: string) => void
   onDiscardFile: (filePath: string) => void
   onCommit: (message: string, amend?: boolean) => Promise<void>
+  onGenerateCommitMessage?: () => Promise<string>
 }
 
 export function LocalChangesPane({
@@ -349,10 +395,12 @@ export function LocalChangesPane({
   onUnstageFile,
   onDiscardFile,
   onCommit,
+  onGenerateCommitMessage,
 }: LocalChangesPaneProps) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const [isAmending, setIsAmending] = useState(false)
+  const [aiToolsEnabled, setAiToolsEnabled] = useState(false)
 
   const handleToggleAmend = useCallback((val: boolean) => {
     setIsAmending(val)
@@ -380,6 +428,19 @@ export function LocalChangesPane({
 
   const { width: fileListWidth, onMouseDown } = useDividerResize(DEFAULT_FILE_LIST_WIDTH)
 
+  useEffect(() => {
+    let cancelled = false
+    const loadAiToolsState = () => window.system.getAiToolsState().then((state) => {
+      if (!cancelled) setAiToolsEnabled(state.enabled)
+    })
+    loadAiToolsState()
+    window.addEventListener('focus', loadAiToolsState)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', loadAiToolsState)
+    }
+  }, [])
+
   const handleToggleIgnored = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.checked
     setShowIgnoredFiles(val)
@@ -394,7 +455,7 @@ export function LocalChangesPane({
   )
 
   const effectiveStaged = useMemo(() => {
-    let result = [...staged]
+    const result = [...staged]
     if (isAmending && lastCommit) {
       const stagedPaths = new Set(staged.map(f => f.path))
       for (const fc of lastCommit.files) {
@@ -506,9 +567,11 @@ export function LocalChangesPane({
           message={message}
           setMessage={setMessage}
           canCommit={effectiveStaged.length > 0}
+          canGenerateCommitMessage={staged.length > 0}
           isAmending={isAmending}
           onToggleAmend={handleToggleAmend}
           onCommit={handleCommitWrapper}
+          onGenerateCommitMessage={aiToolsEnabled ? onGenerateCommitMessage ?? null : null}
         />
       </div>
 

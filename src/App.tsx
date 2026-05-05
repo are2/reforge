@@ -307,6 +307,7 @@ function AppLayout() {
               onUnstageFile={gitData.unstageFile}
               onDiscardFile={gitData.discardFile}
               onCommit={handleCommit}
+              onGenerateCommitMessage={gitData.generateCommitMessage}
             />
           ) : (
             <>
