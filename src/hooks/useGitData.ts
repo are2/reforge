@@ -579,6 +579,21 @@ export function useGitData(repoPath: string | null) {
   }, [])
 
   /**
+   * Ask the configured AI provider to produce a resolved file preview.
+   */
+  const resolveConflictWithAi = useCallback(async (filePath: string) => {
+    const currentPath = repoPathRef.current
+    if (!currentPath) throw new Error('No repository open')
+
+    try {
+      return await window.git.resolveConflictWithAi(currentPath, filePath)
+    } catch (err) {
+      handleError(err, 'Failed to resolve conflict with AI', 'resolveConflictWithAi')
+      throw err
+    }
+  }, [handleError])
+
+  /**
    * Resolve a conflict.
    */
   const resolveConflict = useCallback(async (filePath: string, content: string) => {
@@ -836,6 +851,7 @@ export function useGitData(repoPath: string | null) {
     openPullRequest,
     getConflicts,
     getConflictDetails,
+    resolveConflictWithAi,
     resolveConflict,
     cherryPick: useCallback(async (hash: string) => {
       const currentPath = repoPathRef.current

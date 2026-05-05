@@ -87,6 +87,9 @@ const gitApi: GitAPI = {
   getConflictDetails: (repoPath: string, filePath: string) =>
     ipcRenderer.invoke('git:getConflictDetails', repoPath, filePath),
 
+  resolveConflictWithAi: (repoPath: string, filePath: string) =>
+    ipcRenderer.invoke('git:resolveConflictWithAi', repoPath, filePath),
+
   resolveConflict: (repoPath: string, filePath: string, content: string) =>
     ipcRenderer.invoke('git:resolveConflict', repoPath, filePath, content),
   cherryPick: (repoPath: string, hash: string) =>

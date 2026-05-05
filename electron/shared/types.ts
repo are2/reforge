@@ -232,6 +232,7 @@ export interface GitAPI {
   openPullRequest(repoPath: string, branch: string): Promise<void>
   getConflicts(repoPath: string): Promise<StatusEntry[]>
   getConflictDetails(repoPath: string, filePath: string): Promise<ConflictDetails>
+  resolveConflictWithAi(repoPath: string, filePath: string): Promise<string>
   resolveConflict(repoPath: string, filePath: string, content: string): Promise<void>
   cherryPick(repoPath: string, hash: string): Promise<void>
   abortCherryPick(repoPath: string): Promise<void>

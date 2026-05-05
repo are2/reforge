@@ -28,6 +28,7 @@ import { getGlobalConfig, setGlobalConfig, getDetectedGitVersions } from './serv
 import { setGitExecutable, setVerboseLogging } from './services/git/gitRunner'
 import { initGitLogger } from './services/git/gitLogger'
 import { generateCommitMessage as generateAiCommitMessage } from './services/ai/commitMessage'
+import { resolveConflictWithAi as resolveConflictWithAiService } from './services/ai/conflictResolution'
 import type { AiProvider, AiSettings, GitRepoData } from './shared/types'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -1026,6 +1027,14 @@ app.whenReady().then(() => {
       throw new Error('Invalid file path')
     }
     return await getConflictDetails(repoPath, filePath)
+  })
+
+  ipcMain.handle('git:resolveConflictWithAi', async (_event, repoPath: unknown, filePath: unknown) => {
+    validatePath(repoPath)
+    if (!filePath || typeof filePath !== 'string') {
+      throw new Error('Invalid file path')
+    }
+    return await resolveConflictWithAiService(repoPath, filePath, getAiSettings())
   })
 
   ipcMain.handle('git:resolveConflict', async (_event, repoPath: unknown, filePath: unknown, content: unknown) => {
