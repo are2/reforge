@@ -31,6 +31,11 @@ interface RepositoryContext {
   usageHints: string
 }
 
+interface SemanticHints {
+  prompt: string
+  requiredTerms: string[]
+}
+
 function extractOpenAiText(response: OpenAiResponse): string {
   if (typeof response.output_text === 'string') {
     return response.output_text.trim()
@@ -94,6 +99,7 @@ function formatSemanticMergeGuidance(): string {
     'Semantic merge guidance:',
     '- Treat ours and theirs as two sets of intended changes from the base, not as a winner-takes-all choice.',
     '- If one side renames or replaces a domain concept from the base and the other side adds behavior around the old name, preserve the rename and adapt the added behavior to the new name.',
+    '- Do not keep both an old name and its replacement unless both sides intentionally preserve both as separate concepts.',
     '- If one side adds enum members, union variants, validation cases, pricing rules, feature branches, or supported modes, keep those additions unless they directly contradict the other side.',
     '- If both sides change constants or formatting labels, choose the side whose surrounding branch intent and recent commit message best explains that change.',
     '- The final file must compile and must not contain obsolete references to renamed symbols.',
@@ -102,6 +108,134 @@ function formatSemanticMergeGuidance(): string {
 
 function unique<T>(items: T[]): T[] {
   return Array.from(new Set(items))
+}
+
+const IGNORED_RENAME_TERMS = new Set([
+  'class',
+  'const',
+  'decimal',
+  'def',
+  'enum',
+  'export',
+  'false',
+  'function',
+  'import',
+  'interface',
+  'namespace',
+  'new',
+  'private',
+  'public',
+  'return',
+  'string',
+  'throw',
+  'true',
+  'type',
+  'using',
+  'var',
+  'void',
+])
+
+function extractMergeTerms(source: string): Set<string> {
+  const identifierTerms = Array.from(source.matchAll(/\b[A-Za-z_][A-Za-z0-9_]*\b/g)).map((match) => match[0])
+  const stringTerms = Array.from(source.matchAll(/["']([^"']+)["']/g))
+    .flatMap((match) => match[1].split(/[^A-Za-z0-9_]+/))
+
+  return new Set([...identifierTerms, ...stringTerms]
+    .filter((term) => term.length >= 3)
+    .filter((term) => !IGNORED_RENAME_TERMS.has(term.toLowerCase()))
+    .filter((term) => !/^[0-9_]+$/.test(term)))
+}
+
+function addRenameCounts(
+  counts: Map<string, number>,
+  oldTerms: string[],
+  newTerms: string[],
+) {
+  if (oldTerms.length === 0 || oldTerms.length > 3 || newTerms.length === 0 || newTerms.length > 3) return
+
+  for (const oldTerm of oldTerms) {
+    for (const newTerm of newTerms) {
+      if (oldTerm.toLowerCase() === newTerm.toLowerCase()) continue
+      const key = `${oldTerm}\u0000${newTerm}`
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+  }
+}
+
+function addTermCounts(counts: Map<string, number>, terms: string[]) {
+  for (const term of terms) {
+    counts.set(term, (counts.get(term) ?? 0) + 1)
+  }
+}
+
+function formatCountedTerms(counts: Map<string, number>): string[] {
+  return Array.from(counts.entries())
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .map(([term]) => term)
+}
+
+function inferSemanticHints(blocks: ConflictBlock[], baseContent: string): SemanticHints {
+  const baseTerms = extractMergeTerms(baseContent)
+  const oursRenameCounts = new Map<string, number>()
+  const theirsRenameCounts = new Map<string, number>()
+  const oursAdditionCounts = new Map<string, number>()
+  const theirsAdditionCounts = new Map<string, number>()
+
+  for (const block of blocks) {
+    if (block.type !== 'conflict') continue
+
+    const oursTerms = extractMergeTerms(block.ours || '')
+    const theirsTerms = extractMergeTerms(block.theirs || '')
+    const blockBaseTerms = new Set([...baseTerms, ...extractMergeTerms(block.base || '')])
+
+    const oursOldTerms = Array.from(theirsTerms).filter((term) => blockBaseTerms.has(term) && !oursTerms.has(term))
+    const oursNewTerms = Array.from(oursTerms).filter((term) => !blockBaseTerms.has(term) && !theirsTerms.has(term))
+    addRenameCounts(oursRenameCounts, oursOldTerms, oursNewTerms)
+    addTermCounts(oursAdditionCounts, oursNewTerms)
+
+    const theirsOldTerms = Array.from(oursTerms).filter((term) => blockBaseTerms.has(term) && !theirsTerms.has(term))
+    const theirsNewTerms = Array.from(theirsTerms).filter((term) => !blockBaseTerms.has(term) && !oursTerms.has(term))
+    addRenameCounts(theirsRenameCounts, theirsOldTerms, theirsNewTerms)
+    addTermCounts(theirsAdditionCounts, theirsNewTerms)
+  }
+
+  const renameReplacements = new Set<string>()
+  const renameHints = [
+    ...Array.from(oursRenameCounts.entries())
+      .filter(([, count]) => count >= 2)
+      .map(([key, count]) => {
+        const [oldTerm, newTerm] = key.split('\u0000')
+        renameReplacements.add(newTerm)
+        return `- Ours appears to rename ${oldTerm} to ${newTerm} across ${count} conflict blocks. Adapt incoming changes that still use ${oldTerm} to ${newTerm}; do not keep ${oldTerm} unless it is clearly a separate new concept.`
+      }),
+    ...Array.from(theirsRenameCounts.entries())
+      .filter(([, count]) => count >= 2)
+      .map(([key, count]) => {
+        const [oldTerm, newTerm] = key.split('\u0000')
+        renameReplacements.add(newTerm)
+        return `- Theirs appears to rename ${oldTerm} to ${newTerm} across ${count} conflict blocks. Adapt our changes that still use ${oldTerm} to ${newTerm}; do not keep ${oldTerm} unless it is clearly a separate new concept.`
+      }),
+  ]
+
+  const addedTerms = unique([
+    ...formatCountedTerms(oursAdditionCounts),
+    ...formatCountedTerms(theirsAdditionCounts),
+  ]).filter((term) => !renameReplacements.has(term))
+
+  const additionHints = addedTerms.map((term) => (
+    `- ${term} appears to be a repeated new concept added by one branch. Preserve it in the resolved file unless it directly conflicts with another required rename.`
+  ))
+
+  const hints = [
+    renameHints.length ? ['Probable rename hints:', ...renameHints].join('\n') : '',
+    additionHints.length ? ['Required addition hints:', ...additionHints].join('\n') : '',
+  ].filter(Boolean).join('\n\n')
+
+  return {
+    prompt: hints,
+    requiredTerms: addedTerms,
+  }
 }
 
 function clip(text: string, limit: number): string {
@@ -304,6 +438,43 @@ function formatRepositoryContext(context: RepositoryContext): string {
   ].filter(Boolean).join('\n\n')
 }
 
+function containsTerm(source: string, term: string): boolean {
+  return new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(source)
+}
+
+async function requestOpenAiResolution(apiKey: string, prompt: string): Promise<string> {
+  const clippedPrompt = prompt.length > MAX_PROMPT_CHARS
+    ? `${prompt.slice(0, MAX_PROMPT_CHARS)}\n\n[Prompt truncated for length. Resolve using available context.]`
+    : prompt
+
+  const response = await fetch(OPENAI_RESPONSES_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey.trim()}`,
+    },
+    body: JSON.stringify({
+      model: OPENAI_CONFLICT_MODEL,
+      instructions: 'You are an expert software engineer resolving Git merge conflicts. Produce only the final file content.',
+      input: clippedPrompt,
+      store: false,
+      max_output_tokens: 12000,
+    }),
+  })
+
+  const data = await response.json() as OpenAiResponse
+  if (!response.ok) {
+    throw new Error(data.error?.message || `OpenAI request failed with status ${response.status}`)
+  }
+
+  const resolved = stripCodeFence(extractOpenAiText(data))
+  if (!resolved) {
+    throw new Error('OpenAI returned an empty conflict resolution')
+  }
+
+  return resolved
+}
+
 export async function resolveConflictWithAi(
   repoPath: string,
   filePath: string,
@@ -325,6 +496,7 @@ export async function resolveConflictWithAi(
     ].join('\n')
   }).join('')
   const repositoryContext = await collectRepositoryContext(repoPath, filePath, conflictText)
+  const semanticHints = inferSemanticHints(details.blocks, details.base)
   const prompt = [
     `Resolve the Git merge conflicts in ${filePath}.`,
     'Return the complete resolved file content only.',
@@ -339,40 +511,26 @@ export async function resolveConflictWithAi(
     'Merge side snapshots:',
     formatSideSnapshots(details),
     '',
+    semanticHints.prompt,
+    semanticHints.prompt ? '' : null,
     'Structured conflict context:',
     formatConflictBlocks(details.blocks),
     '',
     'Repository context:',
     formatRepositoryContext(repositoryContext) || '(no additional context found)',
-  ].join('\n')
+  ].filter((part): part is string => typeof part === 'string').join('\n')
 
-  const clippedPrompt = prompt.length > MAX_PROMPT_CHARS
-    ? `${prompt.slice(0, MAX_PROMPT_CHARS)}\n\n[Prompt truncated for length. Resolve using available context.]`
-    : prompt
+  let resolved = await requestOpenAiResolution(settings.openAiApiKey, prompt)
+  const missingRequiredTerms = semanticHints.requiredTerms.filter((term) => !containsTerm(resolved, term))
 
-  const response = await fetch(OPENAI_RESPONSES_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.openAiApiKey.trim()}`,
-    },
-    body: JSON.stringify({
-      model: OPENAI_CONFLICT_MODEL,
-      instructions: 'You are an expert software engineer resolving Git merge conflicts. Produce only the final file content.',
-      input: clippedPrompt,
-      store: false,
-      max_output_tokens: 12000,
-    }),
-  })
-
-  const data = await response.json() as OpenAiResponse
-  if (!response.ok) {
-    throw new Error(data.error?.message || `OpenAI request failed with status ${response.status}`)
-  }
-
-  const resolved = stripCodeFence(extractOpenAiText(data))
-  if (!resolved) {
-    throw new Error('OpenAI returned an empty conflict resolution')
+  if (missingRequiredTerms.length > 0) {
+    resolved = await requestOpenAiResolution(settings.openAiApiKey, [
+      prompt,
+      '',
+      'Previous generated resolution failed validation.',
+      `It dropped required new concept(s): ${missingRequiredTerms.join(', ')}.`,
+      'Generate the complete resolved file again. Preserve those required concepts while still applying any rename hints. Return only the final file content.',
+    ].join('\n'))
   }
 
   return resolved
