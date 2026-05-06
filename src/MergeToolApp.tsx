@@ -48,6 +48,7 @@ function MergeToolLayout() {
         onClose={() => window.close()}
         conflicts={conflicts}
         getConflictDetails={gitData.getConflictDetails}
+        resolveConflictWithAi={gitData.resolveConflictWithAi}
         resolveConflict={handleResolve}
         standalone={true}
       />

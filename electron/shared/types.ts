@@ -26,6 +26,18 @@ export interface GitVersionInfo {
   version: string
 }
 
+export type AiProvider = 'disabled' | 'openai'
+
+export interface AiSettings {
+  provider: AiProvider
+  openAiApiKey: string
+}
+
+export interface AiToolsState {
+  provider: AiProvider
+  enabled: boolean
+}
+
 
 export interface GitRef {
   name: string
@@ -202,6 +214,7 @@ export interface GitAPI {
   unstageFile(repoPath: string, filePath: string): Promise<void>
   discardFile(repoPath: string, filePath: string): Promise<void>
   commit(repoPath: string, message: string, amend?: boolean): Promise<void>
+  generateCommitMessage(repoPath: string): Promise<string>
   createBranch(repoPath: string, branch: string): Promise<void>
   push(repoPath: string, branch: string, force: boolean): Promise<void>
   pull(repoPath: string, branch: string, rebase: boolean): Promise<void>
@@ -219,6 +232,7 @@ export interface GitAPI {
   openPullRequest(repoPath: string, branch: string): Promise<void>
   getConflicts(repoPath: string): Promise<StatusEntry[]>
   getConflictDetails(repoPath: string, filePath: string): Promise<ConflictDetails>
+  resolveConflictWithAi(repoPath: string, filePath: string): Promise<string>
   resolveConflict(repoPath: string, filePath: string, content: string): Promise<void>
   cherryPick(repoPath: string, hash: string): Promise<void>
   abortCherryPick(repoPath: string): Promise<void>
@@ -269,6 +283,9 @@ export interface SystemAPI {
   setCommitSortOrder(order: 'topo' | 'date'): void
   getGitPath(): Promise<string>
   setGitPath(path: string): void
+  getAiSettings(): Promise<AiSettings>
+  setAiSettings(settings: AiSettings): void
+  getAiToolsState(): Promise<AiToolsState>
   getVerboseLogging(): Promise<boolean>
   setVerboseLogging(enabled: boolean): void
   getShowStashes(): Promise<boolean>

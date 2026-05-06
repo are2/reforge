@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron'
+import type { MenuItemConstructorOptions } from 'electron'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -26,7 +27,9 @@ import { stashPush, stashPop, stashApply, stashDrop } from './services/git/gitSt
 import { getGlobalConfig, setGlobalConfig, getDetectedGitVersions } from './services/git/gitSettings'
 import { setGitExecutable, setVerboseLogging } from './services/git/gitRunner'
 import { initGitLogger } from './services/git/gitLogger'
-import type { GitRepoData } from './shared/types'
+import { generateCommitMessage as generateAiCommitMessage } from './services/ai/commitMessage'
+import { resolveConflictWithAi as resolveConflictWithAiService } from './services/ai/conflictResolution'
+import type { AiProvider, AiSettings, GitRepoData } from './shared/types'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -66,6 +69,8 @@ interface AppSettings {
   showStashes?: boolean
   mergeConflictSyntaxHighlighting?: boolean
   diffSyntaxHighlighting?: boolean
+  aiProvider?: AiProvider
+  openAiApiKey?: string
 }
 
 const getWindowStatePath = () => path.join(app.getPath('userData'), 'window-state.json')
@@ -139,7 +144,9 @@ function loadSettings(): AppSettings {
     verboseLogging: false,
     showStashes: false,
     mergeConflictSyntaxHighlighting: true,
-    diffSyntaxHighlighting: true
+    diffSyntaxHighlighting: true,
+    aiProvider: 'disabled',
+    openAiApiKey: ''
   }
 
   try {
@@ -171,6 +178,19 @@ function setGitPath(path: string) {
   currentSettings.gitPath = path
   saveSettings(currentSettings)
   setGitExecutable(path || 'system')
+}
+
+function getAiSettings(): AiSettings {
+  return {
+    provider: currentSettings.aiProvider === 'openai' ? 'openai' : 'disabled',
+    openAiApiKey: currentSettings.openAiApiKey || '',
+  }
+}
+
+function setAiSettings(settings: AiSettings) {
+  currentSettings.aiProvider = settings.provider === 'openai' ? 'openai' : 'disabled'
+  currentSettings.openAiApiKey = typeof settings.openAiApiKey === 'string' ? settings.openAiApiKey : ''
+  saveSettings(currentSettings)
 }
 
 
@@ -284,7 +304,7 @@ function validateHash(hash: unknown): asserts hash is string {
 
 app.whenReady().then(() => {
   const isMac = process.platform === 'darwin'
-  const template: any = [
+  const template = [
     ...(isMac
       ? [{
           label: app.name,
@@ -410,7 +430,7 @@ app.whenReady().then(() => {
         }
       ]
     }
-  ]
+  ] as MenuItemConstructorOptions[]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 
   // ── System: directory picker ─────────────────────────────────
@@ -469,6 +489,33 @@ app.whenReady().then(() => {
 
   ipcMain.on('system:setGitPath', (_event, gitPath: string) => {
     setGitPath(gitPath)
+  })
+
+  ipcMain.handle('system:getAiSettings', () => {
+    return getAiSettings()
+  })
+
+  ipcMain.handle('system:getAiToolsState', () => {
+    const settings = getAiSettings()
+    return {
+      provider: settings.provider,
+      enabled: settings.provider !== 'disabled' && settings.openAiApiKey.trim().length > 0,
+    }
+  })
+
+  ipcMain.on('system:setAiSettings', (_event, settings: unknown) => {
+    if (
+      !settings ||
+      typeof settings !== 'object' ||
+      !('provider' in settings) ||
+      !('openAiApiKey' in settings) ||
+      (settings.provider !== 'disabled' && settings.provider !== 'openai') ||
+      typeof settings.openAiApiKey !== 'string'
+    ) {
+      console.error('Invalid AI settings')
+      return
+    }
+    setAiSettings(settings as AiSettings)
   })
   
   ipcMain.handle('system:getVerboseLogging', () => {
@@ -766,6 +813,11 @@ app.whenReady().then(() => {
     }
     await commit(repoPath, message, amend === true)
   })
+
+  ipcMain.handle('git:generateCommitMessage', async (_event, repoPath: unknown) => {
+    validatePath(repoPath)
+    return await generateAiCommitMessage(repoPath, getAiSettings())
+  })
   
   // ── Git: create branch ──────────────────────────────────────
   ipcMain.handle('git:createBranch', async (_event, repoPath: unknown, branch: unknown) => {
@@ -975,6 +1027,14 @@ app.whenReady().then(() => {
       throw new Error('Invalid file path')
     }
     return await getConflictDetails(repoPath, filePath)
+  })
+
+  ipcMain.handle('git:resolveConflictWithAi', async (_event, repoPath: unknown, filePath: unknown) => {
+    validatePath(repoPath)
+    if (!filePath || typeof filePath !== 'string') {
+      throw new Error('Invalid file path')
+    }
+    return await resolveConflictWithAiService(repoPath, filePath, getAiSettings())
   })
 
   ipcMain.handle('git:resolveConflict', async (_event, repoPath: unknown, filePath: unknown, content: unknown) => {

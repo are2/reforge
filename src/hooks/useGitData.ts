@@ -385,6 +385,21 @@ export function useGitData(repoPath: string | null) {
     }
   }, [loadRepo, loadLocalChanges, handleError])
 
+  /**
+   * Generate a commit message from the currently staged diff.
+   */
+  const generateCommitMessage = useCallback(async () => {
+    const currentPath = repoPathRef.current
+    if (!currentPath) return ''
+
+    try {
+      return await window.git.generateCommitMessage(currentPath)
+    } catch (err) {
+      handleError(err, 'Failed to generate commit message', 'generateCommitMessage')
+      throw err
+    }
+  }, [handleError])
+
   const clearErrors = useCallback(() => {
     setState((prev) => ({ ...prev, errors: [] }))
   }, [])
@@ -562,6 +577,21 @@ export function useGitData(repoPath: string | null) {
     if (!currentPath) throw new Error('No repository open')
     return await window.git.getConflictDetails(currentPath, filePath)
   }, [])
+
+  /**
+   * Ask the configured AI provider to produce a resolved file preview.
+   */
+  const resolveConflictWithAi = useCallback(async (filePath: string) => {
+    const currentPath = repoPathRef.current
+    if (!currentPath) throw new Error('No repository open')
+
+    try {
+      return await window.git.resolveConflictWithAi(currentPath, filePath)
+    } catch (err) {
+      handleError(err, 'Failed to resolve conflict with AI', 'resolveConflictWithAi')
+      throw err
+    }
+  }, [handleError])
 
   /**
    * Resolve a conflict.
@@ -808,6 +838,7 @@ export function useGitData(repoPath: string | null) {
     unstageFile,
     discardFile,
     commit,
+    generateCommitMessage,
     clearErrors,
     push,
     pull,
@@ -820,6 +851,7 @@ export function useGitData(repoPath: string | null) {
     openPullRequest,
     getConflicts,
     getConflictDetails,
+    resolveConflictWithAi,
     resolveConflict,
     cherryPick: useCallback(async (hash: string) => {
       const currentPath = repoPathRef.current

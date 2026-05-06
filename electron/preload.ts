@@ -43,6 +43,8 @@ const gitApi: GitAPI = {
 
   commit: (repoPath: string, message: string, amend?: boolean) =>
     ipcRenderer.invoke('git:commit', repoPath, message, amend),
+  generateCommitMessage: (repoPath: string) =>
+    ipcRenderer.invoke('git:generateCommitMessage', repoPath),
   createBranch: (repoPath: string, branch: string) =>
     ipcRenderer.invoke('git:createBranch', repoPath, branch),
   push: (repoPath: string, branch: string, force: boolean) =>
@@ -84,6 +86,9 @@ const gitApi: GitAPI = {
 
   getConflictDetails: (repoPath: string, filePath: string) =>
     ipcRenderer.invoke('git:getConflictDetails', repoPath, filePath),
+
+  resolveConflictWithAi: (repoPath: string, filePath: string) =>
+    ipcRenderer.invoke('git:resolveConflictWithAi', repoPath, filePath),
 
   resolveConflict: (repoPath: string, filePath: string, content: string) =>
     ipcRenderer.invoke('git:resolveConflict', repoPath, filePath, content),
@@ -143,6 +148,9 @@ const systemApi: SystemAPI = {
   setCommitSortOrder: (order) => ipcRenderer.send('system:setCommitSortOrder', order),
   getGitPath: () => ipcRenderer.invoke('system:getGitPath'),
   setGitPath: (path) => ipcRenderer.send('system:setGitPath', path),
+  getAiSettings: () => ipcRenderer.invoke('system:getAiSettings'),
+  setAiSettings: (settings) => ipcRenderer.send('system:setAiSettings', settings),
+  getAiToolsState: () => ipcRenderer.invoke('system:getAiToolsState'),
   getVerboseLogging: () => ipcRenderer.invoke('system:getVerboseLogging'),
   setVerboseLogging: (enabled) => ipcRenderer.send('system:setVerboseLogging', enabled),
   getShowStashes: () => ipcRenderer.invoke('system:getShowStashes'),

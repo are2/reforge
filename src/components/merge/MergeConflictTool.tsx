@@ -102,6 +102,7 @@ interface MergeConflictToolProps {
   onClose: () => void
   conflicts: StatusEntry[]
   getConflictDetails: (path: string) => Promise<ConflictDetails>
+  resolveConflictWithAi?: (path: string) => Promise<string>
   resolveConflict: (path: string, content: string) => Promise<void>
   standalone?: boolean
 }
@@ -111,6 +112,7 @@ export function MergeConflictTool({
   onClose,
   conflicts,
   getConflictDetails,
+  resolveConflictWithAi,
   resolveConflict,
   standalone = false,
 }: MergeConflictToolProps) {
@@ -118,11 +120,29 @@ export function MergeConflictTool({
   const [details, setDetails] = useState<ConflictDetails | null>(null)
   const [loading, setLoading] = useState(false)
   const [resolvedContent, setResolvedContent] = useState('')
+  const [manualResolvedContent, setManualResolvedContent] = useState('')
+  const [isAiPreview, setIsAiPreview] = useState(false)
+  const [aiToolsEnabled, setAiToolsEnabled] = useState(false)
+  const [aiResolving, setAiResolving] = useState(false)
+  const [aiError, setAiError] = useState<string | null>(null)
   const [blockResolutions, setBlockResolutions] = useState<Record<string, 'ours' | 'theirs' | 'manual'>>({})
   const [useHighlighting, setUseHighlighting] = useState(false)
 
   useEffect(() => {
     window.system.getMergeConflictSyntaxHighlighting().then(setUseHighlighting)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const loadAiToolsState = () => window.system.getAiToolsState().then((state) => {
+      if (!cancelled) setAiToolsEnabled(state.enabled)
+    })
+    loadAiToolsState()
+    window.addEventListener('focus', loadAiToolsState)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', loadAiToolsState)
+    }
   }, [])
 
   // Synchronization for side-by-side scrolling is now handled by a single scroll container
@@ -186,6 +206,8 @@ export function MergeConflictTool({
       const data = await getConflictDetails(path)
       setDetails(data)
       setBlockResolutions({})
+      setIsAiPreview(false)
+      setAiError(null)
       
       // Initial build of resolved content (with markers)
       let initialContent = ''
@@ -197,6 +219,7 @@ export function MergeConflictTool({
         }
       })
       setResolvedContent(initialContent)
+      setManualResolvedContent(initialContent)
     } catch (e) {
       console.error('Failed to load conflict details:', e)
     } finally {
@@ -212,7 +235,7 @@ export function MergeConflictTool({
 
   // Update resolved content when blockResolutions change
   useEffect(() => {
-    if (!details) return
+    if (!details || isAiPreview) return
     
     let content = ''
     details.blocks.forEach(block => {
@@ -230,16 +253,41 @@ export function MergeConflictTool({
       }
     })
     setResolvedContent(content)
-  }, [blockResolutions, details])
+    setManualResolvedContent(content)
+  }, [blockResolutions, details, isAiPreview])
 
   const handleResolve = async () => {
     if (!selectedFile) return
     setLoading(true)
     try {
       await resolveConflict(selectedFile, resolvedContent)
+      setIsAiPreview(false)
+      setAiError(null)
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleResolveWithAi = async () => {
+    if (!selectedFile || !resolveConflictWithAi || aiResolving) return
+    setAiResolving(true)
+    setAiError(null)
+    try {
+      setManualResolvedContent(resolvedContent)
+      const aiContent = await resolveConflictWithAi(selectedFile)
+      setResolvedContent(aiContent)
+      setIsAiPreview(true)
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Failed to resolve conflict with AI')
+    } finally {
+      setAiResolving(false)
+    }
+  }
+
+  const handleRevertAiResolution = () => {
+    setResolvedContent(manualResolvedContent)
+    setIsAiPreview(false)
+    setAiError(null)
   }
 
   const resolveBlock = (blockId: string, side: 'ours' | 'theirs') => {
@@ -267,6 +315,7 @@ export function MergeConflictTool({
   const allResolved = details 
     ? details.blocks.filter(b => b.type === 'conflict').every(b => !!blockResolutions[b.id])
     : false
+  const canAcceptResolution = isAiPreview || allResolved
 
   const padLines = (text: string | undefined, count: number) => {
     if (!text) text = ''
@@ -396,18 +445,45 @@ export function MergeConflictTool({
           <div className="conflict-editor-container">
             <div className="editor-controls">
               <div className="control-group">
-                <button 
-                  className="px-3 py-1 text-xs font-semibold rounded bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 transition-colors"
-                  onClick={useAllTheirs}
-                >
-                  Accept All Theirs
-                </button>
-                <button 
-                  className="px-3 py-1 text-xs font-semibold rounded bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 transition-colors"
-                  onClick={useAllOurs}
-                >
-                  Accept All Ours
-                </button>
+                {!isAiPreview && (
+                  <>
+                    <button 
+                      className="px-3 py-1 text-xs font-semibold rounded bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 transition-colors"
+                      onClick={useAllTheirs}
+                    >
+                      Accept All Theirs
+                    </button>
+                    <button 
+                      className="px-3 py-1 text-xs font-semibold rounded bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 transition-colors"
+                      onClick={useAllOurs}
+                    >
+                      Accept All Ours
+                    </button>
+                  </>
+                )}
+                {aiToolsEnabled && resolveConflictWithAi && !isAiPreview && (
+                  <button 
+                    className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    onClick={handleResolveWithAi}
+                    disabled={aiResolving || loading || !selectedFile}
+                  >
+                    {aiResolving ? (
+                      <Icon name="git" size={12} className="git-spinner" />
+                    ) : (
+                      <Icon name="sparkles" size={12} />
+                    )}
+                    <span>Resolve with AI</span>
+                  </button>
+                )}
+                {isAiPreview && (
+                  <button 
+                    className="px-3 py-1 text-xs font-semibold rounded bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 transition-colors"
+                    onClick={handleRevertAiResolution}
+                    disabled={loading}
+                  >
+                    Revert AI Resolution
+                  </button>
+                )}
                 <div className="h-4 w-[1px] bg-neutral-300 dark:bg-neutral-700 mx-1" />
                 <label className="flex items-center gap-2 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300 cursor-pointer transition-colors">
                   <input
@@ -428,25 +504,42 @@ export function MergeConflictTool({
                 <button
                   className="ml-auto flex items-center gap-2 px-4 py-1 text-xs font-bold rounded bg-accent-violet text-neutral-950 hover:opacity-90 disabled:opacity-50 transition-all shadow-sm"
                   onClick={handleResolve}
-                  disabled={loading || !allResolved}
+                  disabled={loading || aiResolving || !canAcceptResolution}
                 >
                   {loading && <Icon name="git" size={12} className="git-spinner" />}
-                  <span>Resolve and {conflicts.length > 1 ? 'Next' : 'Finish'}</span>
+                  <span>Accept and {conflicts.length > 1 ? 'Next' : 'Finish'}</span>
                 </button>
               )}
             </div>
             
-            <div className="blocks-viewer-container unified-scroll" ref={scrollAreaRef}>
-              {details.blocks.map((block, idx) => renderBlockRow(block, idx))}
-            </div>
+            {!isAiPreview && (
+              <div className="blocks-viewer-container unified-scroll" ref={scrollAreaRef}>
+                {details.blocks.map((block, idx) => renderBlockRow(block, idx))}
+              </div>
+            )}
             
-            <div 
-              className={`horizontal-resizer ${isResizing ? 'dragging' : ''}`}
-              onMouseDown={startResizing}
-            />
+            {!isAiPreview && (
+              <div 
+                className={`horizontal-resizer ${isResizing ? 'dragging' : ''}`}
+                onMouseDown={startResizing}
+              />
+            )}
 
-            <div className="resolution-editor" style={{ height: resolutionHeight, flex: 'none' }}>
-              <div className="pane-header">Resolved Result (Live Preview / Edit)</div>
+            <div className="resolution-editor" style={isAiPreview ? { flex: 1, minHeight: 0 } : { height: resolutionHeight, flex: 'none' }}>
+              <div className="pane-header">
+                <span>Resolved Result (Live Preview / Edit)</span>
+              </div>
+              {aiError && (
+                <div className="ai-error">
+                  {aiError}
+                </div>
+              )}
+              {isAiPreview && (
+                <div className="ai-warning">
+                  <Icon name="alert" size={14} />
+                  <span>This conflict resolution was generated automatically by AI. Check the result before accepting it.</span>
+                </div>
+              )}
               <ResolutionEditor 
                 value={resolvedContent} 
                 onChange={setResolvedContent} 
@@ -911,6 +1004,37 @@ export function MergeConflictTool({
           border-bottom-color: #2A2A30;
         }
 
+        .ai-warning {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 8px 12px;
+          border-bottom: 1px solid #FDE68A;
+          background: #FEF3C7;
+          color: #92400E;
+          font-size: 0.75rem;
+          font-weight: 600;
+        }
+        .dark .ai-warning {
+          border-bottom-color: rgba(245, 158, 11, 0.35);
+          background: rgba(245, 158, 11, 0.14);
+          color: #FCD34D;
+        }
+
+        .ai-error {
+          padding: 8px 12px;
+          border-bottom: 1px solid #FECACA;
+          background: #FEF2F2;
+          color: #DC2626;
+          font-size: 0.75rem;
+          font-weight: 600;
+        }
+        .dark .ai-error {
+          border-bottom-color: rgba(248, 113, 113, 0.35);
+          background: rgba(239, 68, 68, 0.12);
+          color: #FCA5A5;
+        }
+
       `}</style>
     </div>
   )
@@ -933,9 +1057,9 @@ export function MergeConflictTool({
           <button
             className="button primary"
             onClick={handleResolve}
-            disabled={!selectedFile || loading || !allResolved}
+            disabled={!selectedFile || loading || aiResolving || !canAcceptResolution}
           >
-            Resolve {conflicts.length > 1 ? `(${conflicts.length - 1} remaining)` : 'and Close'}
+            Accept {conflicts.length > 1 ? `(${conflicts.length - 1} remaining)` : 'and Close'}
           </button>
         </>
       }
