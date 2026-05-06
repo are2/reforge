@@ -1,9 +1,15 @@
 import { getConflictDetails } from '../git/gitConflicts'
+import { runGit } from '../git/gitRunner'
 import type { AiSettings, ConflictBlock } from '../../shared/types'
+import fs from 'node:fs/promises'
+import path from 'node:path'
 
 const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 const OPENAI_CONFLICT_MODEL = 'gpt-5.4-mini'
-const MAX_PROMPT_CHARS = 90000
+const MAX_PROMPT_CHARS = 120000
+const MAX_CONTEXT_FILE_CHARS = 12000
+const MAX_RELATED_FILES = 8
+const MAX_USAGE_HITS = 40
 
 interface OpenAiResponse {
   output_text?: string
@@ -15,6 +21,13 @@ interface OpenAiResponse {
   error?: {
     message?: string
   }
+}
+
+interface RepositoryContext {
+  packageScripts: string
+  recentCommits: string
+  relatedFiles: Array<{ path: string, reason: string, content: string }>
+  usageHints: string
 }
 
 function extractOpenAiText(response: OpenAiResponse): string {
@@ -62,6 +75,210 @@ function formatConflictBlocks(blocks: ConflictBlock[]): string {
   }).join('\n\n')
 }
 
+function unique<T>(items: T[]): T[] {
+  return Array.from(new Set(items))
+}
+
+function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  return `${text.slice(0, limit)}\n[truncated]`
+}
+
+function normalizeRepoPath(filePath: string): string {
+  return filePath.split(path.sep).join('/')
+}
+
+function stripExtension(filePath: string): string {
+  return filePath.replace(/\.[^/.]+$/, '')
+}
+
+function candidateImportPaths(source: string): string[] {
+  const matches = Array.from(source.matchAll(/(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)/g))
+  return matches
+    .map((match) => match[1] || match[2])
+    .filter((specifier) => specifier.startsWith('.'))
+}
+
+async function fileExists(fullPath: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(fullPath)
+    return stat.isFile()
+  } catch {
+    return false
+  }
+}
+
+async function resolveImportPath(repoPath: string, fromFile: string, specifier: string): Promise<string | null> {
+  const fromDir = path.dirname(fromFile)
+  const raw = normalizeRepoPath(path.posix.normalize(path.posix.join(fromDir, specifier)))
+  const candidates = [
+    raw,
+    `${raw}.ts`,
+    `${raw}.tsx`,
+    `${raw}.js`,
+    `${raw}.jsx`,
+    `${raw}.json`,
+    path.posix.join(raw, 'index.ts'),
+    path.posix.join(raw, 'index.tsx'),
+    path.posix.join(raw, 'index.js'),
+    path.posix.join(raw, 'index.jsx'),
+  ]
+
+  for (const candidate of candidates) {
+    if (await fileExists(path.join(repoPath, candidate))) {
+      return candidate
+    }
+  }
+  return null
+}
+
+async function readRepoFile(repoPath: string, repoFilePath: string): Promise<string | null> {
+  try {
+    const fullPath = path.join(repoPath, repoFilePath)
+    const buffer = await fs.readFile(fullPath)
+    if (buffer.includes(0)) return null
+    return clip(buffer.toString('utf-8'), MAX_CONTEXT_FILE_CHARS)
+  } catch {
+    return null
+  }
+}
+
+async function getPackageScripts(repoPath: string): Promise<string> {
+  const packageJson = await readRepoFile(repoPath, 'package.json')
+  if (!packageJson) return ''
+
+  try {
+    const parsed = JSON.parse(packageJson) as { scripts?: Record<string, string>, dependencies?: Record<string, string>, devDependencies?: Record<string, string> }
+    const scripts = parsed.scripts ?? {}
+    const relevantDeps = { ...parsed.dependencies, ...parsed.devDependencies }
+    const testLibraries = Object.keys(relevantDeps).filter((name) => /test|vitest|jest|mocha|playwright|cypress|testing-library/i.test(name))
+
+    return [
+      'package.json scripts:',
+      Object.entries(scripts).map(([name, command]) => `- ${name}: ${command}`).join('\n') || '(none)',
+      '',
+      testLibraries.length ? `Detected test-related packages: ${testLibraries.join(', ')}` : '',
+    ].filter(Boolean).join('\n')
+  } catch {
+    return `package.json could not be parsed:\n${packageJson}`
+  }
+}
+
+async function getRecentCommits(repoPath: string, filePath: string): Promise<string> {
+  const [fileHistory, branchHistory] = await Promise.all([
+    runGit(repoPath, ['log', '--oneline', '--decorate', '-n', '12', '--', filePath]),
+    runGit(repoPath, ['log', '--oneline', '--decorate', '-n', '12']),
+  ])
+
+  return [
+    fileHistory.exitCode === 0 && fileHistory.stdout.trim()
+      ? `Recent commits touching this file:\n${fileHistory.stdout.trim()}`
+      : '',
+    branchHistory.exitCode === 0 && branchHistory.stdout.trim()
+      ? `Recent branch commits:\n${branchHistory.stdout.trim()}`
+      : '',
+  ].filter(Boolean).join('\n\n')
+}
+
+function possibleTestPaths(filePath: string): string[] {
+  const dir = path.posix.dirname(filePath)
+  const ext = path.posix.extname(filePath)
+  const base = path.posix.basename(filePath, ext)
+  const withoutExt = stripExtension(filePath)
+
+  return unique([
+    `${withoutExt}.test${ext}`,
+    `${withoutExt}.spec${ext}`,
+    path.posix.join(dir, `${base}.test${ext}`),
+    path.posix.join(dir, `${base}.spec${ext}`),
+    path.posix.join(dir, '__tests__', `${base}.test${ext}`),
+    path.posix.join(dir, '__tests__', `${base}.spec${ext}`),
+    path.posix.join('tests', `${base}.test${ext}`),
+    path.posix.join('tests', `${base}.spec${ext}`),
+  ])
+}
+
+function extractSymbols(filePath: string, sources: string[]): string[] {
+  const base = path.posix.basename(filePath, path.posix.extname(filePath))
+  const exported = sources.flatMap((source) => Array.from(source.matchAll(/export\s+(?:class|function|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)/g)).map((match) => match[1]))
+  const declarations = sources.flatMap((source) => Array.from(source.matchAll(/(?:class|function|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)/g)).map((match) => match[1]))
+
+  return unique([base, ...exported, ...declarations])
+    .filter((symbol) => symbol.length >= 4)
+    .slice(0, 12)
+}
+
+async function getUsageHints(repoPath: string, symbols: string[]): Promise<string> {
+  const hints: string[] = []
+  for (const symbol of symbols.slice(0, 8)) {
+    const result = await runGit(repoPath, ['grep', '-n', '-I', '-F', symbol, '--', '.'])
+    if (result.exitCode !== 0 || !result.stdout.trim()) continue
+
+    const lines = result.stdout
+      .split('\n')
+      .filter((line) => line.trim())
+      .slice(0, Math.ceil(MAX_USAGE_HITS / symbols.length))
+    if (lines.length) {
+      hints.push(`Usages of "${symbol}":\n${lines.join('\n')}`)
+    }
+  }
+
+  return hints.join('\n\n')
+}
+
+async function collectRepositoryContext(repoPath: string, filePath: string, conflictText: string): Promise<RepositoryContext> {
+  const packageScripts = await getPackageScripts(repoPath)
+  const recentCommits = await getRecentCommits(repoPath, filePath)
+  const related: Array<{ path: string, reason: string, content: string }> = []
+
+  const imports = unique(candidateImportPaths(conflictText))
+  for (const specifier of imports) {
+    if (related.length >= MAX_RELATED_FILES) break
+    const resolvedPath = await resolveImportPath(repoPath, filePath, specifier)
+    if (!resolvedPath || resolvedPath === filePath) continue
+    const content = await readRepoFile(repoPath, resolvedPath)
+    if (content) {
+      related.push({ path: resolvedPath, reason: `relative import ${specifier}`, content })
+    }
+  }
+
+  for (const testPath of possibleTestPaths(filePath)) {
+    if (related.length >= MAX_RELATED_FILES) break
+    if (related.some((file) => file.path === testPath)) continue
+    const content = await readRepoFile(repoPath, testPath)
+    if (content) {
+      related.push({ path: testPath, reason: 'nearby test file', content })
+    }
+  }
+
+  const symbols = extractSymbols(filePath, [conflictText, ...related.map((file) => file.content)])
+  const usageHints = await getUsageHints(repoPath, symbols)
+
+  return {
+    packageScripts,
+    recentCommits,
+    relatedFiles: related,
+    usageHints,
+  }
+}
+
+function formatRepositoryContext(context: RepositoryContext): string {
+  return [
+    context.packageScripts,
+    context.recentCommits,
+    context.relatedFiles.length
+      ? [
+          'Related files:',
+          ...context.relatedFiles.map((file) => [
+            `--- ${file.path} (${file.reason}) ---`,
+            file.content,
+          ].join('\n')),
+        ].join('\n\n')
+      : '',
+    context.usageHints ? `Import/export/usage hints:\n${context.usageHints}` : '',
+  ].filter(Boolean).join('\n\n')
+}
+
 export async function resolveConflictWithAi(
   repoPath: string,
   filePath: string,
@@ -72,26 +289,32 @@ export async function resolveConflictWithAi(
   }
 
   const details = await getConflictDetails(repoPath, filePath)
+  const conflictText = details.blocks.map((block) => {
+    if (block.type === 'stable') return block.content
+    return [
+      `<<<<<<< ${block.oursHeader || 'Ours'}`,
+      block.ours || '',
+      '=======',
+      block.theirs || '',
+      `>>>>>>> ${block.theirsHeader || 'Theirs'}`,
+    ].join('\n')
+  }).join('')
+  const repositoryContext = await collectRepositoryContext(repoPath, filePath, conflictText)
   const prompt = [
     `Resolve the Git merge conflicts in ${filePath}.`,
     'Return the complete resolved file content only.',
     'Do not include conflict markers, markdown fences, commentary, or explanations.',
     'Preserve stable code exactly unless a conflict requires nearby integration.',
+    'Use repository context to decide whether ours, theirs, or a combined result best preserves intended behavior.',
     '',
     'Full current file with conflict markers:',
-    details.blocks.map((block) => {
-      if (block.type === 'stable') return block.content
-      return [
-        `<<<<<<< ${block.oursHeader || 'Ours'}`,
-        block.ours || '',
-        '=======',
-        block.theirs || '',
-        `>>>>>>> ${block.theirsHeader || 'Theirs'}`,
-      ].join('\n')
-    }).join(''),
+    conflictText,
     '',
     'Structured conflict context:',
     formatConflictBlocks(details.blocks),
+    '',
+    'Repository context:',
+    formatRepositoryContext(repositoryContext) || '(no additional context found)',
   ].join('\n')
 
   const clippedPrompt = prompt.length > MAX_PROMPT_CHARS
