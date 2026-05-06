@@ -8,6 +8,7 @@ const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses'
 const OPENAI_CONFLICT_MODEL = 'gpt-5.4-mini'
 const MAX_PROMPT_CHARS = 120000
 const MAX_CONTEXT_FILE_CHARS = 12000
+const MAX_SIDE_FILE_CHARS = 24000
 const MAX_RELATED_FILES = 8
 const MAX_USAGE_HITS = 40
 
@@ -73,6 +74,30 @@ function formatConflictBlocks(blocks: ConflictBlock[]): string {
       block.theirs || '',
     ].filter((line) => line !== '').join('\n')
   }).join('\n\n')
+}
+
+function formatSideSnapshots(details: { base: string, ours: string, theirs: string }): string {
+  return [
+    'Base version before either side changed it:',
+    clip(details.base || '(base version unavailable)', MAX_SIDE_FILE_CHARS),
+    '',
+    'Ours version:',
+    clip(details.ours || '(ours version unavailable)', MAX_SIDE_FILE_CHARS),
+    '',
+    'Theirs version:',
+    clip(details.theirs || '(theirs version unavailable)', MAX_SIDE_FILE_CHARS),
+  ].join('\n')
+}
+
+function formatSemanticMergeGuidance(): string {
+  return [
+    'Semantic merge guidance:',
+    '- Treat ours and theirs as two sets of intended changes from the base, not as a winner-takes-all choice.',
+    '- If one side renames or replaces a domain concept from the base and the other side adds behavior around the old name, preserve the rename and adapt the added behavior to the new name.',
+    '- If one side adds enum members, union variants, validation cases, pricing rules, feature branches, or supported modes, keep those additions unless they directly contradict the other side.',
+    '- If both sides change constants or formatting labels, choose the side whose surrounding branch intent and recent commit message best explains that change.',
+    '- The final file must compile and must not contain obsolete references to renamed symbols.',
+  ].join('\n')
 }
 
 function unique<T>(items: T[]): T[] {
@@ -306,9 +331,13 @@ export async function resolveConflictWithAi(
     'Do not include conflict markers, markdown fences, commentary, or explanations.',
     'Preserve stable code exactly unless a conflict requires nearby integration.',
     'Use repository context to decide whether ours, theirs, or a combined result best preserves intended behavior.',
+    formatSemanticMergeGuidance(),
     '',
     'Full current file with conflict markers:',
     conflictText,
+    '',
+    'Merge side snapshots:',
+    formatSideSnapshots(details),
     '',
     'Structured conflict context:',
     formatConflictBlocks(details.blocks),
